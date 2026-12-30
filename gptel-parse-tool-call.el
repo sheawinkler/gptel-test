@@ -667,6 +667,43 @@ We need to search the web. Use functions.WebSearch.")])))
 
 ;;; General
 
+;;; OpenAI
+
+(ert-deftest gptel-test-openai-tool-stream-parallel ()
+  "Keep interleaved argument fragments with their call in both representations."
+  (let* ((backend (alist-get 'openai-stream gptel-test-backends))
+         (info (list :backend backend :data (list :messages []))))
+    ;; One event finishes the second call and starts the third while
+    ;; the first call is still missing the end of its arguments.
+    (dolist (calls '([(:index 1 :id "b" :type "function"
+                       :function (:name "lookup" :arguments "{\"n\":"))]
+                     [(:index 0 :id "a" :type "function"
+                       :function (:name "lookup" :arguments "{\"n\":"))]
+                     [(:index 1 :function (:arguments "2}"))
+                      (:index 2 :id "c" :type "function"
+                       :function (:name "lookup" :arguments ""))]
+                     [(:index 0 :function (:arguments "1}"))
+                      (:index 2 :function (:arguments "{\"n\":3}"))]
+                     nil))
+      (with-temp-buffer
+        (insert "data: "
+                (if calls
+                    (gptel--json-encode `(:choices [(:delta (:tool_calls ,calls))]))
+                  "[DONE]")
+                "\n\n")
+        (goto-char (point-min))
+        (gptel-curl--parse-stream backend info)))
+    (should (equal (plist-get info :tool-use)
+                   '((:id "a" :name "lookup" :args (:n 1))
+                     (:id "b" :name "lookup" :args (:n 2))
+                     (:id "c" :name "lookup" :args (:n 3)))))
+    (let ((calls (map-nested-elt info '(:data :messages 0 :tool_calls))))
+      (should (equal (mapcar (lambda (call)
+                               (list (plist-get call :id)
+                                     (map-nested-elt call '(:function :arguments))))
+                             calls)
+                     '(("a" "{\"n\":1}") ("b" "{\"n\":2}") ("c" "{\"n\":3}")))))))
+
 ;;; Anthropic
 
 (ert-deftest gptel-test-anthropic-tool-stream-parallel ()
